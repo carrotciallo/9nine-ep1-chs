@@ -20,7 +20,7 @@
     a 平面：acc3 += a                        -> out_A = (acc3 + prev_A)
 
 其中 acc* 每行从 0 开始累加，prev_* 是上一行还原后的同列值（首行按 0 处理）。
-LZSS 的 4096 字节滑窗在整张图的所有块、所有平面之间**连续**复用。
+LZSS 的 4096 字节滑窗只在压缩平面间连续复用；原样写出的平面不推进滑窗。
 
 已知怪癖：GARbro 的首行分支把 alpha 直接写成 0xff（忽略 a 平面），这里照搬，
 encode 时也会生成与之自洽的数据（首行 alpha 值不回读）。
@@ -150,12 +150,7 @@ def decode(data: bytes) -> tuple[int, int, bytes]:
 
 # ------------------------------------------------------------------- encode
 def encode(width: int, height: int, rgba: bytes, blockheight: int = 4) -> bytes:
-    """RGBA8 -> TLG5（平面用 TLG5 自带的 LZSS 压缩，mark=0）。
-
-    下发到 xp3 时条目本身还会被 zlib 压一遍，所以不做 LZSS；省掉编码器这一层
-    风险。**注意**：解码端把图像首行的 alpha 固定成 0xff（GARbro/TVP 的实现），
-    所以首行的 alpha 目标值必须给 0xff，否则往返不成立。
-    """
+    """RGBA8 -> TLG5；仅在 LZSS 结果更短时压缩平面。"""
     if len(rgba) != width * height * 4:
         raise TlgError("像素长度与尺寸不符")
     colors = 4
@@ -204,9 +199,15 @@ def encode(width: int, height: int, rgba: bytes, blockheight: int = 4) -> bytes:
                 i_a = (c_a - acc_a) & 0xFF
                 acc_a = c_a
                 planes[3][o + x] = i_a
-        for c in range(colors):
-            payload, r = compress_slide_simple(bytes(planes[c]), text, r)
-            bodies += bytes([0]) + struct.pack("<I", len(payload)) + payload
+        for plane in planes:
+            # 原样写出的平面不会推进解码端的 LZSS 滑窗。
+            trial = text.copy()
+            payload, next_r = compress_slide_simple(bytes(plane), trial, r)
+            if len(payload) < len(plane):
+                mark, text, r = 0, trial, next_r
+            else:
+                mark, payload = 1, plane
+            bodies += struct.pack("<BI", mark, len(payload)) + payload
         sizes.append(len(bodies) - start)
         y_blk += rows
 

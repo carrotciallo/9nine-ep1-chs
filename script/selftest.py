@@ -19,11 +19,13 @@ from __future__ import annotations
 import hashlib
 import mmap
 import os
+import random
+import struct
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from tool import cx, krkr_text, mdf, psb, scn, textset, xp3
+from tool import cx, krkr_text, mdf, psb, scn, textset, tlg, xp3
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ARCHIVE = os.path.join(ROOT, "archive", "releases", "unencrypted.xp3")
@@ -39,13 +41,37 @@ def check(label: str, cond: bool, detail: str = "") -> None:
     print(f"[ok] {label} {detail}")
 
 
+def verify_tlg_fallback() -> None:
+    width = 128
+    rgb = random.Random(0).randbytes(width * 3)
+    row = b"".join(rgb[i:i + 3] + b"\xff" for i in range(0, len(rgb), 3))
+    rgba = row * 2
+    encoded = tlg.encode(width, 2, rgba, blockheight=1)
+
+    pos = 24 + 2 * 4
+    block_marks = []
+    for _ in range(2):
+        marks = []
+        for _ in range(4):
+            marks.append(encoded[pos])
+            (size,) = struct.unpack_from("<I", encoded, pos + 1)
+            pos += 5 + size
+        block_marks.append(marks)
+
+    check("tlg raw fallback markers",
+          any(mark == 1 for mark in block_marks[0]) and all(mark == 0 for mark in block_marks[1]),
+          repr(block_marks))
+    check("tlg raw fallback round-trip", tlg.decode(encoded) == (width, 2, rgba))
+
+
 def open_archive(path):
     fp = open(path, "rb")
     return fp, mmap.mmap(fp.fileno(), 0, access=mmap.ACCESS_READ)
 
 
 def main() -> int:
-    check("modules", all([cx, krkr_text, mdf, psb, scn, textset, xp3]))
+    check("modules", all([cx, krkr_text, mdf, psb, scn, textset, tlg, xp3]))
+    verify_tlg_fallback()
 
     fp, mm = open_archive(ARCHIVE)
     try:
